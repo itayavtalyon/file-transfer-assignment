@@ -110,10 +110,10 @@ class FaultyUdpProxy:
 
     def stop(self) -> None:
         self.stop_event.set()
-        self.from_source.close()
-        self.from_target.close()
         for t in self._threads:
             t.join(timeout=1.0)
+        self.from_source.close()
+        self.from_target.close()
 
 
 def _pick_free_udp_port() -> int:
