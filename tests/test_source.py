@@ -232,7 +232,8 @@ def test_stream_completion_and_ten_acks(tmp_path: Path) -> None:
     assert target.stderr.getvalue() == ""
 
 
-def test_window_resend_and_repair(tmp_path: Path) -> None:
+def test_window_resend_and_repair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("lib.protocol.MAX_WINDOW_DATA_PACKETS", 256)
     (tmp_path / "a.bin").write_bytes(b"x" * (CHUNK * 128 * 4))
     target = FakeTarget(tmp_path, group_data_packets=128)  # window of 2 groups
 
