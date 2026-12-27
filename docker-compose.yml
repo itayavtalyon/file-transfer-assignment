@@ -1,6 +1,7 @@
 services:
   transporter:
     image: home-assignment/transporter:1.0
+    platform: linux/amd64
     environment:
       TRANSPORTER_SEED: ${TRANSPORTER_SEED:-1}
       TRANSPORTER_MAX_MESSAGE_SIZE: ${TRANSPORTER_MAX_MESSAGE_SIZE:-1200}

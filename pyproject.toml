@@ -34,12 +34,12 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 python_version = "3.12"
 strict = true
 warn_unreachable = true
-mypy_path = "src"
+mypy_path = "src:tests"
 explicit_package_bases = true
 files = ["src", "tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "tests"]
 addopts = "-q"
 markers = ["real_transfer: real transfer through Docker transporter"]

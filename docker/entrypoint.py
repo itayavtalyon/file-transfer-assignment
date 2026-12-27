@@ -29,6 +29,7 @@ def main() -> int:
         return 1
 
     if os.geteuid() == 0:
+        os.setgroups([])
         os.setgid(gid)
         os.setuid(uid)
 
