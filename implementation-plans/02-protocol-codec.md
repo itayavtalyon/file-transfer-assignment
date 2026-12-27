@@ -19,7 +19,7 @@ Implement wire framing, header packing/unpacking, control payload encoding/decod
   - `IDLE_TIMEOUT_SECONDS = 30.0`
   - `REPEAT_INTERVAL_SECONDS = 1.0` (handshake, confirmation, completion)
   - `GROUP_RESEND_SECONDS = 0.2`, `REPAIR_REPEAT_SECONDS = 0.2`, `REPAIR_DELAY_SECONDS = 0.1`
-  - `WINDOW_DATA_PACKETS = 256`
+  - `MAX_WINDOW_DATA_PACKETS = 2048`, `MAX_WINDOW_BYTES = 2500000`, and `window_groups(max_message_size, group_data_packets) -> int`
   - `COMPLETION_ACK_COPIES = 10`, `COMPLETION_ACK_GAP_SECONDS = 0.1`
   - `MIN_MESSAGE_SIZE = 74`, `MAX_DATAGRAM_SIZE = 65507`
   - `DEFAULT_GROUP_DATA_PACKETS = 4`

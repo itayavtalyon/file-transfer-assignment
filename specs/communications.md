@@ -222,7 +222,7 @@ Protocol version is `1`.
 - The global data packet number counts only data packets and skips check packets.
 - For group `g` (1-based) and data message index `m` (1-based, `1 <= m <= k`), the 0-based global data packet index is `(g - 1) * GROUP_DATA_PACKETS + (m - 1)`, and its byte offset in the stream is that index multiplied by `P`.
 - Any data or check packet with `group_index == 0`, `group_index > total_groups`, `message_index == 0`, or `message_index > total_messages` is dropped without reply.
-- `target` also drops any data or check packet whose `group_index` is 256 or more above the lowest incomplete group. This bounds the memory that a forged check packet can use.
+- `target` also drops any data or check packet whose `group_index` is 2048 or more above the lowest incomplete group. This bounds the memory that a forged check packet can use.
 
 ### 7.3 XOR Parity Check Packet (Type 5)
 
@@ -306,7 +306,7 @@ Protocol version is `1`.
 
 ### 9.2 Group Transfer, ACK, and REPAIR
 
-1. The window is `max(1, 256 // GROUP_DATA_PACKETS)` groups. It is 64 groups with the default group size.
+1. The window is `max(1, W // GROUP_DATA_PACKETS)` groups, where `W` is the smaller of 2048 and `2500000 // D` data packets. It is 512 groups with the default group size and 1200-byte messages. The byte limit keeps large messages from flooding the socket buffers.
 2. `source` sends groups in order. It sends group `g` when `g` is less than the lowest unacknowledged group plus the window. A group is in flight from its first send until its ACK.
 3. `source` keeps the packets of the groups in flight in memory. It releases the packets of a group when it receives the ACK for that group.
 4. If `source` has sent no packet of a group in flight for 0.2 seconds, `source` sends the whole group again.
@@ -374,5 +374,7 @@ The review measured the transporter as a black box: 9-11% of messages did not ar
 | R4 | The check packet is a raw XOR. The minimum message size is 74. The control counter is 4 bytes. Confirmations keep the session alive during the scan. The completion acknowledgement is sent 10 times. | Q30 A, Q74 A, Q91 A, Q104 A |
 
 Two details follow from these decisions. Every control datagram takes a new counter, because a repeated REPAIR can list different indexes and must not reuse a nonce. The window counts data packets, so a large `GROUP_DATA_PACKETS` does not make a larger burst.
+
+R1 was accepted with a window of 64 groups. Real transfers then showed that the window was the limit on speed, so it was raised to 2048 data packets: 40 MB took 33.5 seconds with 256 data packets and 8.4 seconds with 2048.
 
 Known limitations are listed in `README.md`.

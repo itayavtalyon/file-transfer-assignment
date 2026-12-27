@@ -23,7 +23,7 @@ Implement the `source` CLI and UDP protocol state machine (`python -m source`).
 - Handshake first: repeat type 1 every 1 s until a valid type 2 arrives, then derive keys.
 - Then scan the directory in a thread. Send type 3 every 1 s, each time with a new control counter, until the first authenticated ACK, REPAIR, or completion. The idle timeout does not run during the scan.
 - Read the stream from disk while sending. Slice it into `P = D - 40` byte chunks (zero-pad the final chunk). Encrypt each packet once.
-- Window: `max(1, 256 // GROUP_DATA_PACKETS)` groups in flight. Release the packets of a group on its ACK.
+- Window: `window_groups(max_message_size, group_data_packets)` groups in flight. Release the packets of a group on its ACK.
 - Send a group in flight again after 0.2 s in which no packet of that group was sent. Answer REPAIR for groups in flight, and drop REPAIR for any other group.
 - Every control datagram takes a new 4-byte control counter; overflow prints `error: control counter overflow` and exits 1.
 - Idle timeout: 30 s, reset only by the first valid handshake reply and by an ACK for a group that was not yet acknowledged; on expiry print `error: idle timeout` and exit 1.

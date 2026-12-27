@@ -22,7 +22,7 @@ Implement the `target` CLI and UDP protocol state machine (`python -m target`).
 - Validate/create `OUTPUT_DIR`: if path exists and is not a directory, print `error: OUTPUT_DIR is not a directory` and exit 1; if missing, create with missing parents, or on failure print `error: OUTPUT_DIR cannot be created` and exit 1.
 - Session lock: accept first valid Handshake (type 1), drop Handshakes with any other `session_id`; repeat type 2 every 1 s until authenticated type 3 or type 4 arrives.
 - Group reception: store verified data packets and the latest check packet; if exactly 1 data packet is missing and a check packet is present, rebuild via XOR and authenticate; if that fails, discard the check packet.
-- Drop any packet whose `group_index` is 256 or more above the lowest incomplete group.
+- Drop any packet whose `group_index` is 2048 or more above the lowest incomplete group.
 - ACK: send ACK(g) when group `g` becomes complete, and again for each later packet of a complete group.
 - REPAIR: each incomplete group with at least one packet has its own timer. Send the first REPAIR after 0.1 s without a new packet of that group, then every 0.2 s with the indexes missing at that moment.
 - Pass complete groups to the stream reader in group order, and release them.

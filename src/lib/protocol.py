@@ -24,7 +24,8 @@ REPEAT_INTERVAL_SECONDS: float = 1.0
 GROUP_RESEND_SECONDS: float = 0.2
 REPAIR_REPEAT_SECONDS: float = 0.2
 REPAIR_DELAY_SECONDS: float = 0.1
-WINDOW_DATA_PACKETS: int = 256
+MAX_WINDOW_DATA_PACKETS: int = 2048
+MAX_WINDOW_BYTES: int = 2_500_000
 COMPLETION_ACK_COPIES: int = 10
 COMPLETION_ACK_GAP_SECONDS: float = 0.1
 DEFAULT_GROUP_DATA_PACKETS: int = 4
@@ -285,6 +286,12 @@ def xor_bytes(items: Sequence[bytes]) -> bytes:
     for item in items:
         out ^= int.from_bytes(item)
     return out.to_bytes(length)
+
+
+def window_groups(max_message_size: int, group_data_packets: int) -> int:
+    """How many groups source keeps in flight."""
+    data_packets = min(MAX_WINDOW_DATA_PACKETS, MAX_WINDOW_BYTES // max_message_size)
+    return max(1, data_packets // group_data_packets)
 
 
 def _parse_strict_int(raw: str) -> int | None:

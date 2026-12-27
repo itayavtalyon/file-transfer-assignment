@@ -6,6 +6,7 @@ from itertools import islice
 
 from lib.crypto import DIRECTION_SOURCE_TO_TARGET, CryptoError, build_nonce, decrypt_payload
 from lib.protocol import (
+    MAX_WINDOW_DATA_PACKETS,
     REPAIR_DELAY_SECONDS,
     REPAIR_REPEAT_SECONDS,
     PacketHeader,
@@ -13,8 +14,6 @@ from lib.protocol import (
     pack_header,
     xor_bytes,
 )
-
-MAX_GROUPS_AHEAD = 256
 
 
 @dataclass(slots=True)
@@ -51,7 +50,7 @@ class GroupAssembler:
             return False
         if not 1 <= header.group_index <= header.total_groups:
             return False
-        if header.group_index >= self._lowest_incomplete + MAX_GROUPS_AHEAD:
+        if header.group_index >= self._lowest_incomplete + MAX_WINDOW_DATA_PACKETS:
             return False
         if header.packet_type == PacketType.CHECK:
             return header.message_index == header.total_messages >= 2

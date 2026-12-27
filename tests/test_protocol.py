@@ -28,6 +28,7 @@ from lib.protocol import (
     unpack_handshake,
     unpack_packet,
     unpack_repair,
+    window_groups,
     xor_bytes,
 )
 
@@ -115,6 +116,12 @@ def test_xor_bytes_recovers_single_missing_chunk() -> None:
     parity = xor_bytes(chunks)
     rebuilt_1 = xor_bytes([chunks[0], chunks[2], parity])
     assert rebuilt_1 == chunks[1]
+
+
+def test_window_is_limited_by_packets_and_by_bytes() -> None:
+    assert window_groups(1200, 4) == 512
+    assert window_groups(65507, 4) == 9
+    assert window_groups(1200, 65534) == 1
 
 
 def test_config_parsers_exact_errors() -> None:

@@ -40,7 +40,6 @@ from lib.protocol import (
     IDLE_TIMEOUT_SECONDS,
     PROTOCOL_VERSION,
     REPEAT_INTERVAL_SECONDS,
-    WINDOW_DATA_PACKETS,
     ControlCounterError,
     PacketHeader,
     PacketType,
@@ -53,6 +52,7 @@ from lib.protocol import (
     unpack_handshake,
     unpack_packet,
     unpack_repair,
+    window_groups,
     xor_bytes,
 )
 
@@ -219,12 +219,12 @@ class _Transfer:
         self,
         chunks: Iterator[bytes],
         group_data_packets: int,
+        window: int,
         total_groups: int,
         manifest_sha256: bytes,
     ) -> None:
         """Send every group. Return when target confirms the manifest digest."""
         groups = batched(chunks, group_data_packets)
-        window = max(1, WINDOW_DATA_PACKETS // group_data_packets)
         lowest = next_group = 1
         while True:
             while lowest < next_group and lowest not in self._packets:
@@ -337,6 +337,7 @@ def run_source(
             transfer.send_stream(
                 _slice_chunks(_stream_blocks(source_dir, manifest, manifest_bytes), chunk_size),
                 group_data_packets,
+                window_groups(max_message_size, group_data_packets),
                 total_groups=-(-total_packets // group_data_packets),
                 manifest_sha256=hashlib.sha256(manifest_bytes).digest(),
             )
