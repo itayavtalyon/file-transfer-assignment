@@ -160,3 +160,7 @@ The Remember entries are fine. You can start committing and pushing
 ## Claude
 
 Scanned the history for secrets, found none, and pushed `main`. Timed the final code and added the results and the remaining limitations to the README.
+
+## Full transcript
+
+The turns above are my own summary. The word-for-word export of this session and its three subagents is in `ai-logs/claude-code/`, with every message and tool call. Tool output is left out.
