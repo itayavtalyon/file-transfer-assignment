@@ -102,7 +102,10 @@ Packet = tuple[PacketHeader, bytes]
 class FakeTarget:
     """Runs source in a thread and speaks the target side of the protocol by hand."""
 
-    def __init__(self, source_dir: Path, group_data_packets: int = 4) -> None:
+    def __init__(
+        self, source_dir: Path, group_data_packets: int = 4, secret: bytes = SECRET
+    ) -> None:
+        self.secret = secret
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
         self.sock.bind(("127.0.0.1", 0))
@@ -137,9 +140,9 @@ class FakeTarget:
         assert hello is not None
         self.session_id = hello.session_id
         private_key, public_key = generate_keypair()
-        self.keys = derive_session_keys(private_key, hello.public_key, self.session_id, SECRET)
+        self.keys = derive_session_keys(private_key, hello.public_key, self.session_id, self.secret)
         signed = bytes([1, PacketType.HANDSHAKE_REPLY]) + self.session_id + public_key
-        mac = compute_handshake_mac(SECRET, signed)
+        mac = compute_handshake_mac(self.secret, signed)
         self.sock.sendto(
             pack_handshake(PacketType.HANDSHAKE_REPLY, self.session_id, public_key, mac), self.peer
         )
@@ -255,7 +258,12 @@ def test_window_resend_and_repair(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     target.send(PacketType.ACK, pack_ack(1))
     assert packets_per_group(target.receive_for(0.1, *GROUP_TYPES)) == {3: 129, 4: 129}
 
-    for _ in range(12):  # duplicate acknowledgements do not reset the idle timeout
+    for _ in range(12):  # a new ACK for a released group shows that target is alive
+        target.send(PacketType.ACK, pack_ack(1))
+        time.sleep(0.1)
+    assert target.thread.is_alive()
+    for _ in range(12):  # a replayed one does not
+        target.counter -= 1
         target.send(PacketType.ACK, pack_ack(1))
         time.sleep(0.1)
     assert target.finish() == 1
@@ -323,3 +331,10 @@ def test_unresolvable_peer_ends_in_idle_timeout(tmp_path: Path) -> None:
     )
     assert code == 1
     assert stderr.getvalue().strip() == "error: idle timeout"
+
+
+def test_reply_with_a_wrong_secret_is_dropped(tmp_path: Path) -> None:
+    target = FakeTarget(tmp_path, secret=b"wrong")
+    assert target.receive_for(0.3, PacketType.HANDSHAKE_CONFIRM, PacketType.DATA) == []
+    assert target.finish() == 1
+    assert target.stderr.getvalue().strip() == "error: idle timeout"

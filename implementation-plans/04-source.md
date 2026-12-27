@@ -26,7 +26,7 @@ Implement the `source` CLI and UDP protocol state machine (`python -m source`).
 - Window: `window_groups(max_message_size, group_data_packets)` groups in flight. Release the packets of a group on its ACK.
 - Send a group in flight again after 0.2 s in which no packet of that group was sent. Answer REPAIR for groups in flight, and drop REPAIR for any other group.
 - Every control datagram takes a new 4-byte control counter; overflow prints `error: control counter overflow` and exits 1.
-- Idle timeout: 30 s, reset only by the first valid handshake reply and by an ACK for a group that was not yet acknowledged; on expiry print `error: idle timeout` and exit 1.
+- Idle timeout: 30 s, reset only by the first valid handshake reply and by an ACK that is new (an unacknowledged group, or a higher control counter than every earlier ACK); on expiry print `error: idle timeout` and exit 1.
 - Completion: accept authenticated type 8 only if the 32-byte payload matches the SHA-256 of the sent manifest bytes; drop mismatches; on match send type 9 ten times, 0.1 s apart, and exit 0.
 - Treat an `OSError` from `sendto` as a lost datagram. Resolve `transporter` again every 1 s until the idle timeout.
 - A file that is shorter than its manifest size prints `error: source file changed: <path>` and exits 1.

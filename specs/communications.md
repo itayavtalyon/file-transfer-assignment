@@ -79,11 +79,13 @@ Every item in this specification is decided.
 - Only these events reset the idle timeout of `source`:
   - The first valid handshake reply.
   - An authenticated ACK for a group that was not yet acknowledged.
+  - An authenticated ACK whose control counter is higher than that of every earlier ACK. It shows that `target` is alive.
 - `target` starts its idle timeout when it starts.
 - Only these events reset the idle timeout of `target`:
   - The first valid handshake.
   - An authenticated handshake confirmation whose control counter is higher than every earlier one.
   - An authenticated data packet that `target` did not already have.
+  - Each directory or file that `target` creates while it writes complete groups.
 - Duplicate packets, check packets, and REPAIR do not reset the idle timeout.
 - When the idle timeout expires on either side, that side prints `error: idle timeout` to stderr and exits with code 1.
 - After an idle timeout, a new session does not start in this version.
@@ -311,11 +313,12 @@ Protocol version is `1`.
 3. `source` keeps the packets of the groups in flight in memory. It releases the packets of a group when it receives the ACK for that group.
 4. If `source` has sent no packet of a group in flight for 0.2 seconds, `source` sends the whole group again.
 5. When `target` has all data packets of group `g`, directly or by an XOR rebuild, `target` sends ACK(g) once.
-6. When `target` receives any packet of a group that is already complete, `target` sends ACK(g) again. A lost ACK is repaired this way, because `source` resends the group.
-7. When group `g` is incomplete, `target` has at least one packet of it, and no new packet of `g` arrived for 0.1 seconds, `target` sends REPAIR for group `g`. The REPAIR lists the missing message indexes in index order, as many as fit in one datagram.
-8. While group `g` stays incomplete, `target` sends a REPAIR with the indexes that are missing at that moment every 0.2 seconds. Each group has its own REPAIR timer.
-9. When `source` receives a valid REPAIR for a group in flight, `source` resends the requested packets of that group. `source` drops a REPAIR for any other group.
-10. If every packet of a group is lost, `target` does not know about the group. Rule 4 covers that case.
+6. While `target` creates directories and files, it repeats its last ACK every 1 second. Many empty files can take longer than the idle timeout, and `target` reads no packets during that work.
+7. When `target` receives any packet of a group that is already complete, `target` sends ACK(g) again. A lost ACK is repaired this way, because `source` resends the group.
+8. When group `g` is incomplete, `target` has at least one packet of it, and no new packet of `g` arrived for 0.1 seconds, `target` sends REPAIR for group `g`. The REPAIR lists the missing message indexes in index order, as many as fit in one datagram.
+9. While group `g` stays incomplete, `target` sends a REPAIR with the indexes that are missing at that moment every 0.2 seconds. Each group has its own REPAIR timer.
+10. When `source` receives a valid REPAIR for a group in flight, `source` resends the requested packets of that group. `source` drops a REPAIR for any other group.
+11. If every packet of a group is lost, `target` does not know about the group. Rule 4 covers that case.
 
 ### 9.3 Completion
 

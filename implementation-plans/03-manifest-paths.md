@@ -23,14 +23,12 @@ Implement source directory scanning, path safety validation, the temporary file 
 - `decode_and_validate_manifest(manifest_bytes: bytes, total_stream_capacity: int, data_payload_size: int) -> Manifest`
   - Rejects duplicate JSON keys, non-UTF-8, invalid JSON, booleans in `size`/`id`, extra/missing keys, bad `type`, bad `sha256`, non-sequential/unsorted IDs, file/dir path conflicts, unsafe paths, and stream length mismatch with `error: manifest is invalid`.
 - `build_stream_prefix(manifest_bytes: bytes) -> bytes` (4-byte big-endian length + `manifest_bytes`)
-- `compute_file_ranges(manifest: Manifest, manifest_bytes_len: int) -> list[FileByteRange]`
 
 ## Must-Pass Tests (`tests/test_manifest.py`)
 1. Path validation rejects empty string, leading `/`, trailing `/`, `//`, `.`, `..`, and duplicates with exact error text.
 2. `temporary_name` returns `.partial`, and returns `.partial.partial` when the manifest holds the path `.partial`.
 3. `scan_source_directory` skips symlinks with `warning: skipped <path>`, includes empty directories and empty files, preserves spaces and non-ASCII names, accepts `X` together with `X.partial` and `X.partial.partial`, and stops on an unreadable file with exact error text.
 4. `decode_and_validate_manifest` rejects every invalid case from Q102 A, Q106 A, Q110 A, Q113 A, and Q118 A with `error: manifest is invalid`.
-5. `compute_file_ranges` maps stream offsets accurately across zero-byte files, multi-file packets, and trailing zero padding.
 
 ## Rework After the Review of 2026-12-27
 

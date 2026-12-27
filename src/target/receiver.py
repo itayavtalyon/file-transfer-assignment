@@ -111,6 +111,8 @@ class _Receiver:
         self._confirmed = False
         self._last_progress = time.monotonic()
         self._next_reply = 0.0
+        self._last_ack = 0
+        self._next_keepalive = 0.0
         self._next_repair_scan = 0.0
         self._manifest_sha256: bytes | None = None  # set when everything is written
         self._completion_deadline = 0.0
@@ -199,8 +201,17 @@ class _Receiver:
             self._last_progress = now
             if not self._groups.is_complete(header.group_index):
                 return
+        self._last_ack = header.group_index
         self._send(PacketType.ACK, pack_ack(header.group_index))
         self._write_ready_groups()
+
+    def _keep_alive(self) -> None:
+        """Repeat the last ACK while files are created, so that source does not time out."""
+        now = time.monotonic()
+        self._last_progress = now
+        if now >= self._next_keepalive:
+            self._next_keepalive = now + self._timing.repeat_interval
+            self._send(PacketType.ACK, pack_ack(self._last_ack))
 
     def _write_ready_groups(self) -> None:
         for data in self._groups.take_ready():
@@ -219,7 +230,7 @@ class _Receiver:
         group_bytes = self._groups.first_group_size * payload_size
         # Only a single group shows the exact stream length. Otherwise the last group may be short.
         slack = payload_size if total_groups == 1 else group_bytes
-        return StreamWriter(self._output_dir, total_groups * group_bytes, slack)
+        return StreamWriter(self._output_dir, total_groups * group_bytes, slack, self._keep_alive)
 
 
 def _prepare_output_dir(output_dir: Path) -> None:

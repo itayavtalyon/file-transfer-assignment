@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -12,7 +14,6 @@ from lib.manifest import (
     ManifestEntry,
     ManifestError,
     PathError,
-    compute_file_ranges,
     decode_and_validate_manifest,
     encode_manifest,
     scan_source_directory,
@@ -140,21 +141,13 @@ def test_decode_manifest_rejects_invalid_cases() -> None:
         decode_and_validate_manifest(valid_raw, 4 + len(valid_raw) + 3 + 100, 100)
 
 
-def test_compute_file_ranges() -> None:
-    sha = "0" * 64
-    manifest = Manifest(
-        entries=(
-            ManifestEntry("dir", "dir", 0),
-            ManifestEntry("dir/a", "file", 0, 1, sha),
-            ManifestEntry("dir/b", "file", 5, 2, sha),
-            ManifestEntry("dir/c", "file", 3, 3, sha),
-        )
-    )
-    raw = encode_manifest(manifest)
-    ranges = compute_file_ranges(manifest, len(raw))
-    base = 4 + len(raw)
-    assert [(r.entry.path, r.start, r.end) for r in ranges] == [
-        ("dir/a", base, base),
-        ("dir/b", base, base + 5),
-        ("dir/c", base + 5, base + 8),
-    ]
+def test_scan_handles_trees_deeper_than_the_recursion_limit(tmp_path: Path) -> None:
+    depth = 150
+    (tmp_path / "/".join(["d"] * depth)).mkdir(parents=True)
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(len(inspect.stack()) + 60)
+    try:
+        manifest, _ = scan_source_directory(tmp_path, lambda _: None)
+    finally:
+        sys.setrecursionlimit(limit)
+    assert len(manifest.entries) == depth

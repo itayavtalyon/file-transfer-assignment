@@ -3,7 +3,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import BinaryIO
 
@@ -69,7 +69,15 @@ class _OpenFile:
 class StreamWriter:
     """Rebuilds the directory from the byte stream, which must be fed in order."""
 
-    def __init__(self, output_dir: Path, capacity: int, data_payload_size: int) -> None:
+    def __init__(
+        self,
+        output_dir: Path,
+        capacity: int,
+        data_payload_size: int,
+        on_entry: Callable[[], None] = lambda: None,
+    ) -> None:
+        """`on_entry` is called after each directory and file, which can take long in a row."""
+        self._on_entry = on_entry
         self._output_dir = output_dir
         self._capacity = capacity
         self._data_payload_size = data_payload_size
@@ -129,6 +137,7 @@ class StreamWriter:
             if entry.entry_type == "dir":
                 with _writing(entry.path):
                     (self._output_dir / entry.path).mkdir(exist_ok=True)
+                self._on_entry()
         self._temp_path = self._output_dir / temporary_name(manifest)
         self._files = (entry for entry in manifest.entries if entry.entry_type == "file")
         self._open_next_file()
@@ -141,3 +150,4 @@ class StreamWriter:
                 return
             self._current.finish()
             self._current = None
+            self._on_entry()

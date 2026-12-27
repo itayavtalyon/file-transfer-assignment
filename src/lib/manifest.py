@@ -36,13 +36,6 @@ class Manifest:
     entries: tuple[ManifestEntry, ...]
 
 
-@dataclass(frozen=True)
-class FileByteRange:
-    entry: ManifestEntry
-    start: int
-    end: int
-
-
 def validate_relative_path(path: str) -> None:
     if not path or path.startswith("/"):
         raise PathError(f"error: unsafe path: {path}")
@@ -77,33 +70,29 @@ def scan_source_directory(
 ) -> tuple[Manifest, bytes]:
     raw_items: list[tuple[str, Literal["file", "dir"], Path]] = []
 
-    def _walk(current: Path, rel_prefix: str) -> None:
+    pending = [(source_dir, "")]
+    while pending:
+        current, prefix = pending.pop()
         try:
             with os.scandir(current) as it:
                 entries = sorted(it, key=lambda e: e.name)
         except OSError as exc:
-            raise ManifestError(f"error: cannot read source: {rel_prefix or '.'}") from exc
+            raise ManifestError(f"error: cannot read source: {prefix or '.'}") from exc
         for dirent in entries:
-            rel = dirent.name if not rel_prefix else f"{rel_prefix}/{dirent.name}"
+            rel = f"{prefix}{dirent.name}"
+            path = Path(dirent.path)
             try:
-                st = os.lstat(dirent.path)
+                mode = os.lstat(path).st_mode
             except OSError as exc:
                 raise ManifestError(f"error: cannot read source: {rel}") from exc
-            mode = st.st_mode
-            if stat.S_ISLNK(mode):
-                warn(f"warning: skipped {rel}")
-                continue
             if stat.S_ISDIR(mode):
-                validate_relative_path(rel)
-                raw_items.append((rel, "dir", Path(dirent.path)))
-                _walk(Path(dirent.path), rel)
+                raw_items.append((rel, "dir", path))
+                pending.append((path, f"{rel}/"))
             elif stat.S_ISREG(mode):
-                validate_relative_path(rel)
-                raw_items.append((rel, "file", Path(dirent.path)))
+                raw_items.append((rel, "file", path))
             else:
                 warn(f"warning: skipped {rel}")
 
-    _walk(source_dir, "")
     raw_items.sort(key=lambda item: item[0])
 
     manifest_entries: list[ManifestEntry] = []
@@ -263,13 +252,3 @@ def decode_and_validate_manifest(
 
 def build_stream_prefix(manifest_bytes: bytes) -> bytes:
     return struct.pack("!I", len(manifest_bytes)) + manifest_bytes
-
-
-def compute_file_ranges(manifest: Manifest, manifest_bytes_len: int) -> list[FileByteRange]:
-    offset = 4 + manifest_bytes_len
-    ranges: list[FileByteRange] = []
-    for entry in manifest.entries:
-        if entry.entry_type == "file":
-            ranges.append(FileByteRange(entry=entry, start=offset, end=offset + entry.size))
-            offset += entry.size
-    return ranges

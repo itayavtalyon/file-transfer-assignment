@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import socket
 import threading
 import time
@@ -391,3 +392,72 @@ def test_stream_that_ends_inside_a_file_leaves_no_temp_file(tmp_path: Path) -> N
         writer.finish()
     writer.close()
     assert [path.name for path in tmp_path.iterdir()] == ["source"]
+
+
+def test_handshake_with_a_wrong_secret_gets_no_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(FakeSource, "_shake_hands", lambda _: SessionKeys(b"", b""))
+    source = FakeSource(tmp_path / "out")
+    _, public_key = generate_keypair()
+    signed = bytes([PROTOCOL_VERSION, PacketType.HANDSHAKE]) + SESSION_ID + public_key
+    mac = compute_handshake_mac(b"wrong", signed)
+    source.sock.settimeout(0.1)
+    for _ in range(5):
+        source.send(pack_handshake(PacketType.HANDSHAKE, SESSION_ID, public_key, mac))
+        with pytest.raises(TimeoutError):
+            source.sock.recv(65535)
+    source.join()
+    source.sock.close()
+    assert source.stderr.getvalue().strip() == "error: idle timeout"
+
+
+def test_forged_completion_ack_is_dropped(fake: FakeSource, tmp_path: Path) -> None:
+    stream, _ = make_stream({"a": b"x"}, tmp_path)
+    fake.send(*seal_stream(stream, fake.keys).values())
+    fake.receive_until_completion()
+    forged = make_control_packet(
+        PacketType.COMPLETION_ACK, SESSION_ID, 1, b"", b"K" * 32, DIRECTION_SOURCE_TO_TARGET
+    )
+    fake.send(forged)
+    fake.join()
+    assert "completion acknowledgement not received" in fake.stderr.getvalue()
+
+
+def test_replayed_confirmation_does_not_reset_the_idle_timeout(fake: FakeSource) -> None:
+    confirmation = make_control_packet(
+        PacketType.HANDSHAKE_CONFIRM,
+        SESSION_ID,
+        1,
+        b"",
+        fake.keys.source_to_target,
+        DIRECTION_SOURCE_TO_TARGET,
+    )
+    for _ in range(15):
+        fake.send(confirmation)
+        time.sleep(0.1)
+    assert not fake.thread.is_alive()
+    assert fake.stderr.getvalue().strip() == "error: idle timeout"
+
+
+def test_many_empty_files_on_a_slow_disk_keep_both_sides_alive(
+    fake: FakeSource, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_replace = os.replace
+
+    def slow_replace(source: Path, target: Path) -> None:
+        time.sleep(0.03)
+        real_replace(source, target)
+
+    monkeypatch.setattr("target.stream.os.replace", slow_replace)
+    files = {f"{index:02d}": b"" for index in range(50)} | {"z": b"x" * 2000}  # 1.5 s of work
+    packets = seal_stream(make_stream(files, tmp_path)[0], fake.keys)
+    last_group = max(group for group, _ in packets)
+    fake.send(*(packet for (group, _), packet in packets.items() if group < last_group))
+    acks = [fake.receive() for _ in range(last_group - 1 + 20)]
+    assert {kind for kind, _ in acks} == {PacketType.ACK}
+    time.sleep(0.3)
+    fake.send(*(packet for (group, _), packet in packets.items() if group == last_group))
+    fake.receive_until_completion()
+    fake.acknowledge_completion()
+    assert output_files(fake.output_dir) == files

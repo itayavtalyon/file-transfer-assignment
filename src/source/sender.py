@@ -182,6 +182,7 @@ class _Transfer:
         self._confirming = True
         self._next_confirm = 0.0
         self._last_progress = 0.0
+        self._highest_ack_counter = 0
         # Groups in flight, ordered by the time of their last send.
         self._packets: OrderedDict[int, list[bytes]] = OrderedDict()
         self._last_send: dict[int, float] = {}
@@ -283,17 +284,23 @@ class _Transfer:
             return False
         self._confirming = False
         if header.packet_type == PacketType.ACK:
-            self._handle_ack(plaintext)
+            self._handle_ack(plaintext, header.group_index)
         elif header.packet_type == PacketType.REPAIR:
             self._handle_repair(plaintext)
         elif header.packet_type == PacketType.COMPLETION:
             return unpack_completion(plaintext) == manifest_sha256
         return False
 
-    def _handle_ack(self, plaintext: bytes) -> None:
+    def _handle_ack(self, plaintext: bytes, counter: int) -> None:
         group = unpack_ack(plaintext)
-        if group is not None and self._packets.pop(group, None) is not None:
+        if group is None:
+            return
+        is_new = counter > self._highest_ack_counter
+        if self._packets.pop(group, None) is not None:
             del self._last_send[group]
+            is_new = True
+        if is_new:  # a replayed ACK is not progress
+            self._highest_ack_counter = max(counter, self._highest_ack_counter)
             self._last_progress = time.monotonic()
 
     def _handle_repair(self, plaintext: bytes) -> None:

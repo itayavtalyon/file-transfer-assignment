@@ -24,6 +24,7 @@ Implement the `target` CLI and UDP protocol state machine (`python -m target`).
 - Group reception: store verified data packets and the latest check packet; if exactly 1 data packet is missing and a check packet is present, rebuild via XOR and authenticate; if that fails, discard the check packet.
 - Drop any packet whose `group_index` is 2048 or more above the lowest incomplete group.
 - ACK: send ACK(g) when group `g` becomes complete, and again for each later packet of a complete group.
+- Repeat the last ACK every 1 s while creating directories and files, and count each created entry as progress.
 - REPAIR: each incomplete group with at least one packet has its own timer. Send the first REPAIR after 0.1 s without a new packet of that group, then every 0.2 s with the indexes missing at that moment.
 - Pass complete groups to the stream reader in group order, and release them.
 - Manifest handling: parse and validate the manifest once; if it is invalid, print `error: manifest is invalid` and exit 1.
