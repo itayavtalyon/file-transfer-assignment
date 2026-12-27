@@ -44,3 +44,10 @@ Implement key exchange, handshake authentication, directional key derivation, no
 4. Invalid/unusable X25519 public key (wrong length or low-order all-zero key) raises `CryptoError`.
 5. `build_nonce` encodes direction, 4-byte group index, 2-byte message index, and 5 zero bytes in big-endian.
 6. ChaCha20-Poly1305 round-trips plaintext + AAD, and raises `CryptoError` on tampered ciphertext, tampered tag, tampered AAD, or wrong nonce/key.
+
+## Rework After the Review of 2026-12-27
+
+The first version of this module was written before review decisions R1 through R4 (spec section 11). These parts must change:
+
+- No code change. A control nonce is `build_nonce(direction, control_counter, 0)`. The 4-byte `group_index` field carries the counter.
+- Add a test: the nonce of control counter `n` differs from the nonce of every data packet of group `n`.

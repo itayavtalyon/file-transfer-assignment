@@ -20,16 +20,29 @@ Implement the `source` CLI and UDP protocol state machine (`python -m source`).
 
 ## Decided Requirements
 - Validate `SOURCE_DIR` is an existing directory (`error: SOURCE_DIR is not a directory`, exit 1).
-- Scan directory, build byte stream, slice into `P = max_message_size - 40` byte chunks (zero-pad final chunk), group into `GROUP_DATA_PACKETS` data packets + 1 check packet, retain all encrypted data and check packets until exit.
-- Handshake: repeat type 1 every 1 s until valid type 2 arrives; derive keys; send type 3 (confirmation) and repeat type 3 every 1 s with same control counter until authenticated ACK, REPAIR, or completion arrives.
-- Group transfer: send current group; if no ACK/REPAIR for 1 s, resend current group every 1 s; answer REPAIR for any group `1..total_groups`; advance on ACK for current group.
-- Control counter starts at 1; overflow at 65536 prints `error: control counter overflow` and exits 1.
-- Idle timeout: 30 s, reset only by new authenticated packets (duplicates do not reset); on expiry print `error: idle timeout` and exit 1.
-- Completion: accept authenticated type 8 only if 32-byte payload matches SHA-256 of sent manifest bytes; drop mismatches; on match send type 9 and exit 0.
+- Handshake first: repeat type 1 every 1 s until a valid type 2 arrives, then derive keys.
+- Then scan the directory in a thread. Send type 3 every 1 s, each time with a new control counter, until the first authenticated ACK, REPAIR, or completion. The idle timeout does not run during the scan.
+- Read the stream from disk while sending. Slice it into `P = D - 40` byte chunks (zero-pad the final chunk). Encrypt each packet once.
+- Window: `max(1, 256 // GROUP_DATA_PACKETS)` groups in flight. Release the packets of a group on its ACK.
+- Send a group in flight again after 0.2 s in which no packet of that group was sent. Answer REPAIR for groups in flight, and drop REPAIR for any other group.
+- Every control datagram takes a new 4-byte control counter; overflow prints `error: control counter overflow` and exits 1.
+- Idle timeout: 30 s, reset only by the first valid handshake reply and by an ACK for a group that was not yet acknowledged; on expiry print `error: idle timeout` and exit 1.
+- Completion: accept authenticated type 8 only if the 32-byte payload matches the SHA-256 of the sent manifest bytes; drop mismatches; on match send type 9 ten times, 0.1 s apart, and exit 0.
+- Treat an `OSError` from `sendto` as a lost datagram. Resolve `transporter` again every 1 s until the idle timeout.
+- A file that is shorter than its manifest size prints `error: source file changed: <path>` and exits 1.
 
 ## Must-Pass Tests (`tests/test_source.py`)
 1. Missing or non-directory `SOURCE_DIR` exits 1 with `error: SOURCE_DIR is not a directory`.
-2. Handshake retries until reply; confirmation retries until ACK/REPAIR/completion.
-3. Whole-group resend triggers after 1 s without ACK/REPAIR; REPAIR for an earlier group resends requested packets.
-4. Completion with wrong manifest hash is dropped; completion with matching hash sends completion ack and exits 0.
+2. Handshake retries until reply; confirmations continue during a slow scan, each with a higher counter.
+3. No more groups than the window are in flight; an unacknowledged group is resent after 0.2 s; REPAIR for a group in flight resends only the requested packets; REPAIR for a released group is dropped.
+4. Completion with wrong manifest hash is dropped; completion with matching hash sends ten completion acks and exits 0.
 5. Idle timeout triggers exit 1 with `error: idle timeout` and is not reset by duplicates.
+6. An unresolvable peer name and a failing `sendto` end in `error: idle timeout`, not in a traceback.
+
+## Rework After the Review of 2026-12-27
+
+The first version of this module was written before review decisions R1 through R4 (spec section 11). These parts must change:
+
+- `_build_stream_bytes` and `_build_groups` hold the whole transfer in memory. Replace them with a generator that yields one encrypted group at a time.
+- The main loop has one `current_group`. Replace it with a dictionary of groups in flight, each with the time of its last send.
+- The scan runs before the handshake. Move it after the handshake, into a thread.
