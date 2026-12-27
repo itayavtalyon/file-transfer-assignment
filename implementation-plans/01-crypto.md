@@ -47,7 +47,7 @@ Implement key exchange, handshake authentication, directional key derivation, no
 
 ## Rework After the Review of 2026-12-27
 
-The first version of this module was written before review decisions R1 through R4 (spec section 11). These parts must change:
+The first version of this module was written before review decisions R1 through R4 (spec section 11). These parts had to change, and the code now does this:
 
 - No code change. A control nonce is `build_nonce(direction, control_counter, 0)`. The 4-byte `group_index` field carries the counter.
 - Add a test: the nonce of control counter `n` differs from the nonce of every data packet of group `n`.

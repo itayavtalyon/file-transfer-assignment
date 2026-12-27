@@ -32,7 +32,7 @@ Implement source directory scanning, path safety validation, the temporary file 
 
 ## Rework After the Review of 2026-12-27
 
-The first version of this module was written before review decisions R1 through R4 (spec section 11). These parts must change:
+The first version of this module was written before review decisions R1 through R4 (spec section 11). These parts had to change, and the code now does this:
 
 - Replace `temporary_path_for` with `temporary_name`. Remove the two `.partial` refusals.
 - `scan_source_directory` skips an entry when `lstat` fails, so `source` could exit 0 with a missing file. It must raise `error: cannot read source: <path>`. An `OSError` from `scandir`, `stat`, or `open` must do the same.

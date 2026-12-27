@@ -48,7 +48,7 @@ Implement the `target` CLI and UDP protocol state machine (`python -m target`).
 
 ## Rework After the Review of 2026-12-27
 
-The first version of this module was written before review decisions R1 through R4 (spec section 11). These parts must change:
+The first version of this module was written before review decisions R1 through R4 (spec section 11). These parts had to change, and the code now does this:
 
 - `groups` keeps the whole transfer in memory, and `_read_stream_slice` joins a whole file in memory. Replace both with the in-order stream reader.
 - `_try_parse_manifest_and_files` runs for every data packet. It loops over every file, and it validates the whole manifest again after the last group arrives. That cost grows with packets times files. The in-order stream reader removes it.

@@ -53,7 +53,7 @@ Implement wire framing, header packing/unpacking, control payload encoding/decod
 
 ## Rework After the Review of 2026-12-27
 
-The first version of this module was written before review decisions R1 through R4 (spec section 11). These parts must change:
+The first version of this module was written before review decisions R1 through R4 (spec section 11). These parts had to change, and the code now does this:
 
 - `parse_max_message_size` rejects values below 74 and returns at most 65507. Remove `MIN_MESSAGE_SIZE_Q30`.
 - `MAX_CONTROL_COUNTER` is 4294967295. The counter is in `group_index`, and `message_index` is 0.

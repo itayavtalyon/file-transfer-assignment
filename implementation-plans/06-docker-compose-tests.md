@@ -30,7 +30,7 @@ Package `source` and `target` into Docker images, write `docker-compose.yml`, co
 
 ## Rework After the Review of 2026-12-27
 
-The first version of this module was written before review decisions R1 through R4 (spec section 11). These parts must change:
+The first version of this module was written before review decisions R1 through R4 (spec section 11). These parts had to change, and the code now does this:
 
 - `tests/test_real_transfer.py` sends 32 KB. Use the 3 MB sample, and record the transfer time in the README.
 - The test uses `--abort-on-container-exit`, which can stop `target` before it exits. Wait for both containers and check both exit codes.

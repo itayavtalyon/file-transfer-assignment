@@ -129,3 +129,34 @@ Don't forget to log our conversations
 ## Claude
 
 Brought this log up to date.
+
+## Claude
+
+The GitHub repository was public and still empty. Told Itay that the copied Remember notes are private notes, and asked whether to keep them or remove them from the history before a push.
+
+## Independent reviewer, report
+
+Verdict: strong design, score 8/10, one critical finding.
+
+1. Critical, reproduced: a long run of empty files made a healthy transfer fail with `error: idle timeout`, because target sent nothing while it created them.
+2. The README still described the old window.
+3. `A` and `a` collide without an error on a case-insensitive output disk.
+4. The recursive directory scan would end in a traceback on very deep trees.
+5. The other side does not learn the reason for a failure.
+6. uv was not pinned in the Dockerfiles.
+
+It also found unused code, and 16 of 23 mutants that no test caught, among them the handshake HMAC checks and the authentication of the completion acknowledgement. It found no reused nonce, and forged, replayed and corrupted packets did not change the output.
+
+## Claude
+
+Fixed 1, 2, 4 and 6, removed the unused code, and added tests for a wrong secret, a forged completion acknowledgement, a replayed confirmation, a slow disk and a deep tree. Items 3 and 5 are in the known issues. Other surviving mutants were not addressed.
+
+For item 1, target repeats its last ACK with a new control counter. This needs no new packet type and follows Q17 A. Checked with 20,000 empty files and 3 MB through the real transporter: 38 s, exact, both sides exit 0.
+
+## Itay
+
+The Remember entries are fine. You can start committing and pushing
+
+## Claude
+
+Scanned the history for secrets, found none, and pushed `main`. Timed the final code and added the results and the remaining limitations to the README.

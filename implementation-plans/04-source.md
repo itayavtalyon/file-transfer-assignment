@@ -41,7 +41,7 @@ Implement the `source` CLI and UDP protocol state machine (`python -m source`).
 
 ## Rework After the Review of 2026-12-27
 
-The first version of this module was written before review decisions R1 through R4 (spec section 11). These parts must change:
+The first version of this module was written before review decisions R1 through R4 (spec section 11). These parts had to change, and the code now does this:
 
 - `_build_stream_bytes` and `_build_groups` hold the whole transfer in memory. Replace them with a generator that yields one encrypted group at a time.
 - The main loop has one `current_group`. Replace it with a dictionary of groups in flight, each with the time of its last send.
