@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from lib.protocol import (
@@ -8,9 +10,12 @@ from lib.protocol import (
     HEADER_SIZE,
     PROTOCOL_VERSION,
     ConfigError,
+    ControlCounterError,
     PacketHeader,
     PacketType,
+    make_control_packet,
     max_repair_indexes,
+    open_control_packet,
     pack_ack,
     pack_completion,
     pack_handshake,
@@ -89,6 +94,22 @@ def test_control_payload_codecs() -> None:
     assert max_repair_indexes(1200) == (1200 - 24 - 16 - 6) // 2
 
 
+def test_control_packet_roundtrip_and_rejection() -> None:
+    key, sid, counter = b"K" * 32, b"abcdefgh", 70_000
+    raw = make_control_packet(PacketType.ACK, sid, counter, pack_ack(5), key, 1)
+    unpacked = unpack_packet(raw)
+    assert unpacked is not None
+    header, payload = unpacked
+    assert (header.group_index, header.message_index) == (counter, 0)
+    assert open_control_packet(header, payload, key, 1) == pack_ack(5)
+    assert open_control_packet(header, payload, key, 0) is None
+    assert open_control_packet(replace(header, total_groups=1), payload, key, 1) is None
+    wrong_type = replace(header, packet_type=PacketType.REPAIR)
+    assert open_control_packet(wrong_type, payload, key, 1) is None
+    with pytest.raises(ControlCounterError, match=r"^error: control counter overflow$"):
+        make_control_packet(PacketType.ACK, sid, 2**32, b"", key, 1)
+
+
 def test_xor_bytes_recovers_single_missing_chunk() -> None:
     chunks = [b"\x01\x23\x45\x67", b"\x89\xab\xcd\xef", b"\xfe\xdc\xba\x98"]
     parity = xor_bytes(chunks)
@@ -103,7 +124,9 @@ def test_config_parsers_exact_errors() -> None:
     with pytest.raises(ConfigError, match=r"^error: TRANSPORTER_MAX_MESSAGE_SIZE is invalid$"):
         parse_max_message_size({"TRANSPORTER_MAX_MESSAGE_SIZE": "abc"})
     with pytest.raises(ConfigError, match=r"^error: TRANSPORTER_MAX_MESSAGE_SIZE is too small$"):
-        parse_max_message_size({"TRANSPORTER_MAX_MESSAGE_SIZE": "40"})
+        parse_max_message_size({"TRANSPORTER_MAX_MESSAGE_SIZE": "73"})
+    assert parse_max_message_size({"TRANSPORTER_MAX_MESSAGE_SIZE": "74"}) == 74
+    assert parse_max_message_size({"TRANSPORTER_MAX_MESSAGE_SIZE": "100000"}) == 65507
 
     assert parse_group_data_packets({}) == DEFAULT_GROUP_DATA_PACKETS
     assert parse_group_data_packets({"GROUP_DATA_PACKETS": "8"}) == 8

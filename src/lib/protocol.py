@@ -5,17 +5,33 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 
-from lib.crypto import MAC_SIZE, PUBLIC_KEY_SIZE, SESSION_ID_SIZE, TAG_SIZE
+from lib.crypto import (
+    MAC_SIZE,
+    PUBLIC_KEY_SIZE,
+    SESSION_ID_SIZE,
+    TAG_SIZE,
+    CryptoError,
+    build_nonce,
+    decrypt_payload,
+    encrypt_payload,
+)
 
 PROTOCOL_VERSION: int = 1
 HANDSHAKE_SIZE: int = 74
 HEADER_SIZE: int = 24
 IDLE_TIMEOUT_SECONDS: float = 30.0
 REPEAT_INTERVAL_SECONDS: float = 1.0
+GROUP_RESEND_SECONDS: float = 0.2
+REPAIR_REPEAT_SECONDS: float = 0.2
+REPAIR_DELAY_SECONDS: float = 0.1
+WINDOW_DATA_PACKETS: int = 256
+COMPLETION_ACK_COPIES: int = 10
+COMPLETION_ACK_GAP_SECONDS: float = 0.1
 DEFAULT_GROUP_DATA_PACKETS: int = 4
 MAX_GROUP_DATA_PACKETS: int = 65534
-MAX_CONTROL_COUNTER: int = 65535
-MIN_MESSAGE_SIZE_Q30: int = HEADER_SIZE + TAG_SIZE + 1
+MAX_CONTROL_COUNTER: int = 2**32 - 1
+MIN_MESSAGE_SIZE: int = HANDSHAKE_SIZE
+MAX_DATAGRAM_SIZE: int = 65507  # largest UDP payload over IPv4
 
 _HEADER_STRUCT = struct.Struct("!BB8sIIHHH")
 _HANDSHAKE_PREFIX_STRUCT = struct.Struct("!BB8s32s")
@@ -23,6 +39,10 @@ _HANDSHAKE_PREFIX_STRUCT = struct.Struct("!BB8s32s")
 
 class ConfigError(Exception):
     """Raised when configuration values are missing or invalid."""
+
+
+class ControlCounterError(Exception):
+    """Raised when a direction has used every control counter."""
 
 
 class PacketType(IntEnum):
@@ -212,17 +232,59 @@ def unpack_completion(payload: bytes) -> bytes | None:
     return payload
 
 
+def make_control_packet(
+    packet_type: PacketType,
+    session_id: bytes,
+    counter: int,
+    plaintext: bytes,
+    key: bytes,
+    direction: int,
+) -> bytes:
+    """Encrypt one control datagram. The caller must pass a new counter for every datagram."""
+    if counter > MAX_CONTROL_COUNTER:
+        raise ControlCounterError("error: control counter overflow")
+    aad = pack_header(
+        PacketHeader(
+            version=PROTOCOL_VERSION,
+            packet_type=packet_type,
+            session_id=session_id,
+            group_index=counter,
+            total_groups=0,
+            message_index=0,
+            total_messages=0,
+            payload_length=len(plaintext) + TAG_SIZE,
+        )
+    )
+    return aad + encrypt_payload(key, build_nonce(direction, counter, 0), plaintext, aad)
+
+
+def open_control_packet(
+    header: PacketHeader, payload: bytes, key: bytes, direction: int
+) -> bytes | None:
+    """Return the plaintext of a control packet, or None when it must be dropped."""
+    if header.packet_type in (PacketType.DATA, PacketType.CHECK):
+        return None
+    if header.group_index == 0:
+        return None
+    if header.total_groups or header.message_index or header.total_messages:
+        return None
+    nonce = build_nonce(direction, header.group_index, 0)
+    try:
+        return decrypt_payload(key, nonce, payload, pack_header(header))
+    except CryptoError:
+        return None
+
+
 def xor_bytes(items: Sequence[bytes]) -> bytes:
     if not items:
         raise ValueError("xor_bytes requires at least one item")
     length = len(items[0])
-    out = bytearray(length)
+    if any(len(item) != length for item in items):
+        raise ValueError("all items to xor_bytes must have equal length")
+    out = 0
     for item in items:
-        if len(item) != length:
-            raise ValueError("all items to xor_bytes must have equal length")
-        for i in range(length):
-            out[i] ^= item[i]
-    return bytes(out)
+        out ^= int.from_bytes(item)
+    return out.to_bytes(length)
 
 
 def _parse_strict_int(raw: str) -> int | None:
@@ -242,9 +304,9 @@ def parse_max_message_size(env: Mapping[str, str]) -> int:
     value = _parse_strict_int(raw)
     if value is None:
         raise ConfigError("error: TRANSPORTER_MAX_MESSAGE_SIZE is invalid")
-    if value < MIN_MESSAGE_SIZE_Q30:
+    if value < MIN_MESSAGE_SIZE:
         raise ConfigError("error: TRANSPORTER_MAX_MESSAGE_SIZE is too small")
-    return value
+    return min(value, MAX_DATAGRAM_SIZE)
 
 
 def parse_group_data_packets(env: Mapping[str, str]) -> int:

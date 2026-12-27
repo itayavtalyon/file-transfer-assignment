@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_HEX64_RE = re.compile(r"[0-9a-f]{64}")
 
 
 class PathError(Exception):
@@ -52,19 +52,23 @@ def validate_relative_path(path: str) -> None:
             raise PathError(f"error: unsafe path: {path}")
 
 
-def temporary_path_for(rel_path: str) -> str:
-    return f"{rel_path}.partial"
+def temporary_name(manifest: Manifest) -> str:
+    """Name of the one temporary file in the output root. It never equals a manifest path."""
+    paths = {entry.path for entry in manifest.entries}
+    name = ".partial"
+    while name in paths:
+        name += ".partial"
+    return name
 
 
-def _sha256_file(path: Path) -> str:
+def _size_and_sha256(path: Path) -> tuple[int, str]:
     hasher = hashlib.sha256()
+    size = 0
     with path.open("rb") as fh:
-        while True:
-            chunk = fh.read(65536)
-            if not chunk:
-                break
+        while chunk := fh.read(1024 * 1024):
             hasher.update(chunk)
-    return hasher.hexdigest()
+            size += len(chunk)
+    return size, hasher.hexdigest()
 
 
 def scan_source_directory(
@@ -74,15 +78,17 @@ def scan_source_directory(
     raw_items: list[tuple[str, Literal["file", "dir"], Path]] = []
 
     def _walk(current: Path, rel_prefix: str) -> None:
-        with os.scandir(current) as it:
-            entries = sorted(it, key=lambda e: e.name)
+        try:
+            with os.scandir(current) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError as exc:
+            raise ManifestError(f"error: cannot read source: {rel_prefix or '.'}") from exc
         for dirent in entries:
             rel = dirent.name if not rel_prefix else f"{rel_prefix}/{dirent.name}"
             try:
                 st = os.lstat(dirent.path)
-            except OSError:
-                warn(f"warning: skipped {rel}")
-                continue
+            except OSError as exc:
+                raise ManifestError(f"error: cannot read source: {rel}") from exc
             mode = st.st_mode
             if stat.S_ISLNK(mode):
                 warn(f"warning: skipped {rel}")
@@ -100,24 +106,16 @@ def scan_source_directory(
     _walk(source_dir, "")
     raw_items.sort(key=lambda item: item[0])
 
-    all_paths = {rel for rel, _, _ in raw_items}
-    for rel, _, _ in raw_items:
-        if rel.endswith(".partial.partial"):
-            raise ManifestError(f"error: source path ends with .partial.partial: {rel}")
-    for rel, kind, _ in raw_items:
-        if kind == "file":
-            temp_rel = temporary_path_for(rel)
-            if temp_rel in all_paths:
-                raise ManifestError(f"error: temporary path collides with source path: {temp_rel}")
-
     manifest_entries: list[ManifestEntry] = []
     next_file_id = 1
     for rel, kind, full_path in raw_items:
         if kind == "dir":
             manifest_entries.append(ManifestEntry(path=rel, entry_type="dir", size=0))
         else:
-            size = full_path.stat().st_size
-            digest = _sha256_file(full_path)
+            try:
+                size, digest = _size_and_sha256(full_path)
+            except OSError as exc:
+                raise ManifestError(f"error: cannot read source: {rel}") from exc
             manifest_entries.append(
                 ManifestEntry(
                     path=rel,
@@ -149,7 +147,7 @@ def encode_manifest(manifest: Manifest) -> bytes:
                 }
             )
     payload = {"entries": entries_list}
-    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return json.dumps(payload, separators=(",", ":")).encode("utf-8")
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -225,7 +223,7 @@ def decode_and_validate_manifest(
             sha256 = item["sha256"]
             if not _is_strict_int(file_id) or file_id != expected_file_id:
                 raise ManifestError("error: manifest is invalid")
-            if not isinstance(sha256, str) or not _HEX64_RE.match(sha256):
+            if not isinstance(sha256, str) or not _HEX64_RE.fullmatch(sha256):
                 raise ManifestError("error: manifest is invalid")
             entry = ManifestEntry(
                 path=path,

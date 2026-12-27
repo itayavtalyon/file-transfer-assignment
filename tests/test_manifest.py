@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,7 @@ from lib.manifest import (
     decode_and_validate_manifest,
     encode_manifest,
     scan_source_directory,
-    temporary_path_for,
+    temporary_name,
     validate_relative_path,
 )
 
@@ -27,9 +28,10 @@ def test_validate_relative_path_rejects_unsafe() -> None:
             validate_relative_path(bad)
 
 
-def test_temporary_path_for_adds_partial_once() -> None:
-    assert temporary_path_for("a.txt") == "a.txt.partial"
-    assert temporary_path_for("dir/a.partial") == "dir/a.partial.partial"
+def test_temporary_name_avoids_manifest_paths() -> None:
+    assert temporary_name(Manifest(entries=())) == ".partial"
+    taken = Manifest(entries=(ManifestEntry(".partial", "dir", 0),))
+    assert temporary_name(taken) == ".partial.partial"
 
 
 def test_scan_source_directory_handles_empty_dirs_unicode_symlinks(tmp_path: Path) -> None:
@@ -57,22 +59,27 @@ def test_scan_source_directory_handles_empty_dirs_unicode_symlinks(tmp_path: Pat
     assert decoded == manifest
 
 
-def test_scan_rejects_double_partial_and_collision(tmp_path: Path) -> None:
-    (tmp_path / "bad.partial.partial").write_bytes(b"x")
-    with pytest.raises(
-        ManifestError,
-        match=r"^error: source path ends with \.partial\.partial: bad\.partial\.partial$",
-    ):
+def test_scan_accepts_partial_names(tmp_path: Path) -> None:
+    for name in ("a", "a.partial", "a.partial.partial", "x" * 255):
+        (tmp_path / name).write_bytes(b"1")
+    manifest, _ = scan_source_directory(tmp_path, lambda _: None)
+    assert len(manifest.entries) == 4
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read every file")
+def test_scan_stops_on_unreadable_entries(tmp_path: Path) -> None:
+    locked = tmp_path / "locked"
+    locked.write_bytes(b"1")
+    locked.chmod(0)
+    with pytest.raises(ManifestError, match=r"^error: cannot read source: locked$"):
         scan_source_directory(tmp_path, lambda _: None)
 
-    (tmp_path / "bad.partial.partial").unlink()
-    (tmp_path / "a").write_bytes(b"1")
-    (tmp_path / "a.partial").write_bytes(b"2")
-    with pytest.raises(
-        ManifestError,
-        match=r"^error: temporary path collides with source path: a\.partial$",
-    ):
-        scan_source_directory(tmp_path, lambda _: None)
+
+def test_manifest_carries_names_that_are_not_utf8() -> None:
+    path = os.fsdecode(b"bad-\xff")
+    manifest = Manifest(entries=(ManifestEntry(path, "dir", 0),))
+    raw = encode_manifest(manifest)
+    assert decode_and_validate_manifest(raw, 4 + len(raw), 100) == manifest
 
 
 def test_decode_manifest_rejects_invalid_cases() -> None:
