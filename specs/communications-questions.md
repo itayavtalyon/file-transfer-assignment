@@ -16,7 +16,7 @@ B. Move it somewhere else (say where).
 
 My recommendation: A, unless you want the submission folder next to the kit.
 
-Your answer:
+Your answer: A
 
 ## Q2. Which faults the protocol must survive
 
@@ -32,7 +32,7 @@ My recommendation: A. The interview is about design decisions, and an insecure c
 Why: a design that assumes loss only can accept a corrupted or forged packet as data.
 Future impact: A forces an authenticated cipher, a replay rule, and idempotent writes.
 
-Your answer:
+Your answer: A
 
 ## Q3. How the two sides get a shared key
 

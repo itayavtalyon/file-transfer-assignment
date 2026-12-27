@@ -1,7 +1,8 @@
 # Communications Specification
 
 This specification defines the protocol and program behavior for `source` and `target`.
-It is derived from the answered design questions Q1 through Q127.
+It is derived from the answered design questions Q1 through Q127, and from the review decisions R1 through R4 of 2026-12-27 (section 11).
+Where a review decision and an earlier answer differ, the review decision holds.
 Every item in this specification is decided.
 
 ## 1. Scope and Goals
@@ -26,6 +27,9 @@ Every item in this specification is decided.
 - `target` binds UDP port 9100 on all interfaces (`0.0.0.0`).
 - `target` sends UDP datagrams to `transporter:8000`.
 - Every message is one UDP datagram whose length is at most `TRANSPORTER_MAX_MESSAGE_SIZE` bytes.
+- Each side resolves the name `transporter` at start. If the name does not resolve, that side tries again every 1 second until the idle timeout.
+- An `OSError` from sending a datagram is treated as a lost datagram. The idle timeout bounds the run.
+- Each side asks the kernel for a 4 MiB UDP receive buffer. A smaller buffer is not an error.
 
 ## 3. Environment Variables and Configuration
 
@@ -33,7 +37,8 @@ Every item in this specification is decided.
 
 - Both `source` and `target` read `TRANSPORTER_MAX_MESSAGE_SIZE` from the environment.
 - If `TRANSPORTER_MAX_MESSAGE_SIZE` is missing or is not an integer, the program prints `error: TRANSPORTER_MAX_MESSAGE_SIZE is invalid` to stderr and exits with code 1.
-- If `TRANSPORTER_MAX_MESSAGE_SIZE` cannot hold the 24-byte header, the 16-byte authentication tag, and 1 byte of payload (41 bytes), the program prints `error: TRANSPORTER_MAX_MESSAGE_SIZE is too small` to stderr and exits with code 1.
+- If `TRANSPORTER_MAX_MESSAGE_SIZE` is less than 74, the program prints `error: TRANSPORTER_MAX_MESSAGE_SIZE is too small` to stderr and exits with code 1. A handshake datagram is 74 bytes, so no transfer can start below that size.
+- `D` is the datagram size that both sides use: the smaller of `TRANSPORTER_MAX_MESSAGE_SIZE` and 65507. 65507 bytes is the largest UDP payload over IPv4.
 
 ### 3.2 `GROUP_DATA_PACKETS`
 
@@ -67,15 +72,25 @@ Every item in this specification is decided.
 ## 4. Timers and Exit Codes
 
 - The idle timeout is 30 seconds.
-- The repeat interval for handshake, handshake reply, handshake confirmation, whole-group resend, ACK, REPAIR, and completion is 1 second.
-- Only new authenticated data or a new authenticated control message resets the idle timeout.
-- Duplicate packets do not reset the idle timeout.
+- The repeat interval for the handshake, the handshake reply, the handshake confirmation, and completion is 1 second.
+- The group resend interval and the REPAIR repeat interval are 0.2 seconds.
+- The REPAIR delay is 0.1 seconds. It is longer than the reordering measured in the transporter (up to 68 ms).
+- `source` starts its idle timeout when it sends the first handshake. It stops the timeout while it scans the source directory (section 9.1), and starts it again when it sends group 1.
+- Only these events reset the idle timeout of `source`:
+  - The first valid handshake reply.
+  - An authenticated ACK for a group that was not yet acknowledged.
+- `target` starts its idle timeout when it starts.
+- Only these events reset the idle timeout of `target`:
+  - The first valid handshake.
+  - An authenticated handshake confirmation whose control counter is higher than every earlier one.
+  - An authenticated data packet that `target` did not already have.
+- Duplicate packets, check packets, and REPAIR do not reset the idle timeout.
 - When the idle timeout expires on either side, that side prints `error: idle timeout` to stderr and exits with code 1.
 - After an idle timeout, a new session does not start in this version.
-- Every failure exits with code 1.
+- Every failure exits with code 1 and prints one `error:` line. No failure ends in a Python traceback.
 - Errors and warnings go to stderr.
 - `source` and `target` do not print a coverage line.
-- `source` exits with code 0 only after it receives a valid completion message and sends the completion acknowledgement.
+- `source` exits with code 0 only after it receives a valid completion message and sends the completion acknowledgements.
 - `target` exits with code 0 after it receives the completion acknowledgement, or after repeating completion for 30 seconds without receiving the acknowledgement.
 - When `target` exits with code 0 after 30 seconds without receiving the completion acknowledgement, `target` prints `warning: completion acknowledgement not received` to stderr.
 
@@ -109,10 +124,11 @@ Every item in this specification is decided.
   - Bytes 1..4: `group_index` (4 bytes, unsigned big-endian).
   - Bytes 5..6: `message_index` (2 bytes, unsigned big-endian).
   - Bytes 7..11: 5 zero bytes (`0x00 0x00 0x00 0x00 0x00`).
-- Control messages (types 3, 6, 7, 8, and 9) use `group_index = 0` and a per-direction control counter starting at 1 in `message_index`.
-- The control counter increases by 1 for each new control message in that direction.
-- A repeat of the same control message keeps the same control counter.
-- If the control counter reaches 65536, the sender prints `error: control counter overflow` to stderr and exits with code 1.
+- Each direction has one control counter for control messages (types 3, 6, 7, 8, and 9). The counter is 4 bytes and starts at 1.
+- A control message carries its control counter in `group_index` and has `message_index = 0`. Data and check packets have `message_index >= 1`, so a control nonce never equals a data nonce.
+- Every control datagram takes a new control counter, also when it repeats an earlier message. A nonce is therefore never used for two different plaintexts.
+- If the next control counter would be 4294967296, the sender prints `error: control counter overflow` to stderr and exits with code 1.
+- A data packet is encrypted once. A resend sends the same bytes again.
 - If an encrypted packet fails ChaCha20-Poly1305 authentication, the receiver drops it and does not reply.
 
 ## 6. Wire Format
@@ -160,12 +176,14 @@ Protocol version is `1`.
 - `payload_length` is the number of bytes after the 24-byte header, including the 16-byte authentication tag.
 - Control packets (types 3, 6, 7, 8, and 9) set `total_groups = 0` and `total_messages = 0`. These zeros are the mark of a control packet.
 - A packet of type 3, 6, 7, 8, or 9 whose `total_groups` is not 0, or whose `total_messages` is not 0, is dropped without reply.
+- The receiver uses the 24 header bytes as they arrived as the associated data.
 
 ### 6.4 Datagrams and Packet Sizes
 
-- Every data datagram (type 4) is exactly `TRANSPORTER_MAX_MESSAGE_SIZE` bytes: 24-byte header + `P`-byte ciphertext + 16-byte Poly1305 tag, where `P = TRANSPORTER_MAX_MESSAGE_SIZE - 40`.
-- Every check datagram (type 5) is also exactly `TRANSPORTER_MAX_MESSAGE_SIZE` bytes.
-- Control datagrams (types 1, 2, 3, 6, 7, 8, and 9) may be shorter than `TRANSPORTER_MAX_MESSAGE_SIZE`.
+- Every data datagram (type 4) is exactly `D` bytes: 24-byte header + `P`-byte ciphertext + 16-byte Poly1305 tag, where `P = D - 40`.
+- Every check datagram (type 5) is also exactly `D` bytes: 24-byte header + `(P + 16)`-byte XOR (section 7.3).
+- Control datagrams (types 1, 2, 3, 6, 7, 8, and 9) may be shorter than `D`.
+- Any data or check datagram whose length is not `D` is dropped without reply.
 - Any datagram that is too short, has an unknown `type`, has `version != 1`, or has a length that does not match `24 + payload_length` (for types 3..9) or 74 bytes (for types 1..2) is dropped without reply and treated as lost.
 - Any datagram carrying a `session_id` different from the active session is dropped without reply.
 
@@ -174,7 +192,7 @@ Protocol version is `1`.
 - Handshake confirmation (type 3): 0 bytes (empty payload).
 - ACK (type 6): 4 bytes, big-endian `group_index`.
 - REPAIR (type 7): 4 bytes `group_index`, then 2 bytes `count`, then `count` entries of 2-byte big-endian missing `message_index` values.
-  - A REPAIR datagram lists as many missing indexes as fit in one datagram of at most `TRANSPORTER_MAX_MESSAGE_SIZE` bytes.
+  - A REPAIR datagram lists as many missing indexes as fit in one datagram of at most `D` bytes.
   - If a REPAIR payload is malformed (wrong length, `count == 0`, or invalid indexes), `source` drops it and does not reply.
 - Completion (type 8): 32 bytes, raw SHA-256 digest of the manifest bytes.
 - Completion acknowledgement (type 9): 0 bytes (empty payload).
@@ -188,7 +206,8 @@ Protocol version is `1`.
   1. A 4-byte big-endian unsigned integer giving the byte length of the UTF-8 manifest JSON.
   2. The UTF-8 manifest JSON bytes.
   3. The raw bytes of each regular file, in file ID order (sorted relative path order).
-- `source` slices this byte stream into fixed-size chunks of `P = TRANSPORTER_MAX_MESSAGE_SIZE - 40` bytes.
+- `source` slices this byte stream into fixed-size chunks of `P = D - 40` bytes.
+- `source` reads the stream from disk while it sends. It does not hold the whole stream in memory.
 - If the final slice is shorter than `P` bytes, `source` pads it with `0x00` bytes to length `P`.
 - `target` uses the 4-byte manifest length and the file sizes in the manifest to determine where the real stream ends and discards trailing padding bytes.
 
@@ -203,14 +222,18 @@ Protocol version is `1`.
 - The global data packet number counts only data packets and skips check packets.
 - For group `g` (1-based) and data message index `m` (1-based, `1 <= m <= k`), the 0-based global data packet index is `(g - 1) * GROUP_DATA_PACKETS + (m - 1)`, and its byte offset in the stream is that index multiplied by `P`.
 - Any data or check packet with `group_index == 0`, `group_index > total_groups`, `message_index == 0`, or `message_index > total_messages` is dropped without reply.
+- `target` also drops any data or check packet whose `group_index` is 256 or more above the lowest incomplete group. This bounds the memory that a forged check packet can use.
 
 ### 7.3 XOR Parity Check Packet (Type 5)
 
 - For each group, `source` computes the byte-wise XOR of the `(ciphertext || tag)` bytes of all `k` data packets in that group.
-- Each data packet's `(ciphertext || tag)` is `P + 16 = TRANSPORTER_MAX_MESSAGE_SIZE - 24` bytes.
+- Each data packet's `(ciphertext || tag)` is `P + 16 = D - 24` bytes.
 - When exactly 1 data packet is missing in a group and `target` has the other `k - 1` data packets plus the check packet, `target` XORs the check payload with the `(ciphertext || tag)` of the received data packets to recover the missing packet's `(ciphertext || tag)`.
 - `target` then reconstructs the missing packet's 24-byte header and authenticates and decrypts the rebuilt packet with ChaCha20-Poly1305.
-- Check packets carry the raw `(P + 16)`-byte XOR of `(ciphertext || tag)` with no extra ChaCha20-Poly1305 tag, so every check datagram is exactly `TRANSPORTER_MAX_MESSAGE_SIZE` bytes. Any rebuilt data packet is authenticated with its own ChaCha20-Poly1305 tag against its reconstructed 24-byte header.
+- The check packet carries the raw XOR. It has no authentication tag of its own, because a tag would not fit in `D` bytes.
+- A check packet is not trusted. Only a rebuilt data packet that passes ChaCha20-Poly1305 authentication is accepted.
+- If a rebuilt data packet fails authentication, `target` discards the check packet and treats the data packet as missing.
+- If a second check packet arrives for an incomplete group, it replaces the first one.
 
 ## 8. Paths, Manifest, and Files
 
@@ -221,18 +244,19 @@ Protocol version is `1`.
 - Relative paths use `/` as the separator and are sorted by Unicode code point (Python `sorted` on `str`).
 - A path is unsafe if it is empty, starts with `/`, contains an empty segment (`//` or trailing `/`), contains a `.` segment, contains a `..` segment, or is duplicated.
 - If a path is unsafe, the program prints `error: unsafe path: <path>` to stderr and exits with code 1.
-- If any source path ends with `.partial.partial`, `source` prints `error: source path ends with .partial.partial: <path>` to stderr and exits with code 1 before sending.
+- If `source` cannot list a directory, or cannot read a file or its metadata, `source` prints `error: cannot read source: <path>` to stderr and exits with code 1. It does not skip the entry.
+- If a file has fewer bytes than its manifest size when `source` sends it, `source` prints `error: source file changed: <path>` to stderr and exits with code 1.
 
-### 8.2 Temporary File Naming and Collision Check
+### 8.2 Temporary File Name
 
-- When `target` writes a file whose final relative path is `X`, its temporary file path is:
-  - `X.partial` if `X` does not end with `.partial`.
-  - `X.partial` + `.partial` (that is, `X` plus one `.partial` suffix, resulting in `...partial.partial`) if `X` already ends with `.partial`.
-  - In both cases, `.partial` is appended once to the final name, so a file named `foo` uses `foo.partial` and a file named `foo.partial` uses `foo.partial.partial`.
-- Before sending, `source` computes the temporary path for every source file.
-- If the temporary path of any source file equals another source path (file or directory), `source` prints `error: temporary path collides with source path: <path>` to stderr and exits with code 1 before sending.
+- `target` writes files one at a time, in file ID order. It needs one temporary file at a time.
+- The temporary file is in the root of the output directory, on the same mount as the final files.
+- Its name is `.partial`. While that name equals a path in the manifest, `target` appends `.partial` again.
+- Every source file name is therefore allowed, also a name that ends in `.partial` and a name of 255 bytes.
 
 ### 8.3 Manifest JSON Format
+
+- The JSON escapes every non-ASCII character (`json.dumps` with `ensure_ascii=True`). A Linux file name that is not valid UTF-8 is a `str` with surrogate escapes, and this encoding carries it without loss.
 
 - The manifest is UTF-8 encoded JSON representing an object with exactly one key, `entries`, whose value is a list.
 - Each entry is a JSON object:
@@ -253,53 +277,53 @@ Protocol version is `1`.
   - A directory entry has `size != 0`, or contains `id` or `sha256`.
   - A file entry is missing `id` or `sha256`, has a non-integer or boolean `id`, or has file IDs that are not `1, 2, 3, ...` in sorted path order.
   - `sha256` is not 64 lowercase hexadecimal characters.
-  - The stream length does not match `4 + manifest_length + sum(file_sizes)` (up to the trailing zero padding in the final data packet).
+  - The stream length does not match. The needed length is `N = 4 + manifest_length + sum(file_sizes)`. `G` is `total_messages - 1` of group 1.
+    - If `total_groups` is 1, `(G - 1) * P < N <= G * P` must hold.
+    - If `total_groups` is more than 1, `(total_groups - 1) * G * P < N <= total_groups * G * P` must hold.
+- If the manifest is invalid, `target` prints `error: manifest is invalid` to stderr and exits with code 1. It does not request the manifest again.
 
 ### 8.4 Writing Files on `target`
 
+- `target` passes the data of complete groups to the stream reader in group order. It holds a complete group in memory only while an earlier group is incomplete.
 - When `target` accepts the manifest, `target` creates every listed directory, including empty directories.
-- `target` writes received file bytes to the file's temporary file next to the final path.
-- As soon as all bytes of a file are received, `target` computes its SHA-256 digest.
-- If the SHA-256 digest matches the manifest, `target` atomically replaces the final path with the temporary file.
-- If the SHA-256 digest does not match:
-  - `target` discards the file's bytes, treats all data packets carrying that file as missing, and requests them again with REPAIR (one retry per file).
-  - If the file's SHA-256 digest fails a second time, `target` deletes its temporary files, prints `error: file hash mismatch: <path>` to stderr, and exits with code 1.
-- On any failure, `target` deletes its temporary files before exiting, and leaves files and directories that were already written as final output.
+- `target` writes the bytes of the current file to the temporary file, and updates that file's SHA-256 digest with the same bytes.
+- When all bytes of a file are written, `target` compares the digest with the manifest. A file of 0 bytes follows the same rule.
+- If the digest matches, `target` atomically replaces the final path with the temporary file.
+- If the digest does not match, `target` prints `error: file hash mismatch: <path>` to stderr and exits with code 1. It does not request the file again, because every packet was already authenticated and a resend carries the same bytes.
+- If `target` cannot create a directory or write a file, `target` prints `error: cannot write output: <path>` to stderr and exits with code 1.
+- On any failure, `target` deletes its temporary file before exiting, and leaves files and directories that were already written as final output.
 
 ## 9. Protocol State Machines
 
 ### 9.1 Handshake
 
-1. `source` sends Handshake (type 1) with its random 8-byte `session_id`, X25519 public key, and HMAC-SHA256, repeating every 1 second until it receives a valid Handshake reply (type 2) or hits the 30-second idle timeout.
-2. When `target` receives a valid Handshake (type 1) while no session is active, `target` adopts `session_id`, derives both session keys, and sends Handshake reply (type 2) every 1 second until it receives an authenticated Handshake confirmation (type 3) or an authenticated data packet (type 4) for that session, or hits the 30-second idle timeout.
+1. `source` checks its configuration, then sends Handshake (type 1) with its random 8-byte `session_id`, X25519 public key, and HMAC-SHA256. It repeats the handshake every 1 second until it receives a valid Handshake reply (type 2), or until the idle timeout.
+2. When `target` receives a valid Handshake (type 1) while no session is active, `target` adopts `session_id`, derives both session keys, and sends Handshake reply (type 2) every 1 second until it receives an authenticated Handshake confirmation (type 3) or an authenticated data packet (type 4) for that session, or until the idle timeout.
 3. While a session is active, `target` drops any Handshake (type 1) carrying a different `session_id`.
-4. When `source` receives a valid Handshake reply (type 2) for its `session_id`, `source` derives both session keys, sends Handshake confirmation (type 3), and begins sending group 1.
-5. `source` repeats Handshake confirmation (type 3) with the same control counter every 1 second until it receives an authenticated ACK, REPAIR, or completion from `target`, or hits the 30-second idle timeout.
+4. When `source` receives a valid Handshake reply (type 2) for its `session_id`, `source` derives both session keys and sends Handshake confirmation (type 3).
+5. `source` then scans the source directory, computes the file digests, and builds the manifest. This work runs in a thread, so that `source` keeps sending Handshake confirmation every 1 second. Each confirmation has a new control counter, so it keeps `target` from reaching its idle timeout during a long scan.
+6. `source` stops sending Handshake confirmation when it receives the first authenticated ACK, REPAIR, or completion.
 
 ### 9.2 Group Transfer, ACK, and REPAIR
 
-1. `source` sends all data packets and the check packet for the current group `g`.
-2. `source` keeps every data packet and check packet in memory until `source` exits, so it can answer REPAIR requests for any earlier group.
-3. If `source` receives no ACK and no REPAIR for 1 second after sending group `g`, `source` resends group `g` every 1 second until an ACK or REPAIR arrives, or until the 30-second idle timeout.
-4. When `target` receives all data packets of group `g` (directly or via XOR parity rebuild), `target` sends ACK(g) every 1 second until `source` sends packets of group `g + 1` (or until `target` enters the completion phase after the final group).
-5. When `target` is missing packets in group `g` and cannot rebuild them with parity, `target` sends one REPAIR request at a time naming group `g` and as many missing message indexes as fit in one datagram.
-6. `target` repeats that REPAIR request every 1 second (keeping the same control counter) until every named packet has arrived or been rebuilt, and then sends the next REPAIR batch if packets are still missing.
-7. When `source` receives a valid REPAIR for any group `g`, `source` resends the requested packets of group `g`.
-8. When `source` receives ACK(g) for the current group `g < total_groups`, `source` advances to group `g + 1`.
+1. The window is `max(1, 256 // GROUP_DATA_PACKETS)` groups. It is 64 groups with the default group size.
+2. `source` sends groups in order. It sends group `g` when `g` is less than the lowest unacknowledged group plus the window. A group is in flight from its first send until its ACK.
+3. `source` keeps the packets of the groups in flight in memory. It releases the packets of a group when it receives the ACK for that group.
+4. If `source` has sent no packet of a group in flight for 0.2 seconds, `source` sends the whole group again.
+5. When `target` has all data packets of group `g`, directly or by an XOR rebuild, `target` sends ACK(g) once.
+6. When `target` receives any packet of a group that is already complete, `target` sends ACK(g) again. A lost ACK is repaired this way, because `source` resends the group.
+7. When group `g` is incomplete, `target` has at least one packet of it, and no new packet of `g` arrived for 0.1 seconds, `target` sends REPAIR for group `g`. The REPAIR lists the missing message indexes in index order, as many as fit in one datagram.
+8. While group `g` stays incomplete, `target` sends a REPAIR with the indexes that are missing at that moment every 0.2 seconds. Each group has its own REPAIR timer.
+9. When `source` receives a valid REPAIR for a group in flight, `source` resends the requested packets of that group. `source` drops a REPAIR for any other group.
+10. If every packet of a group is lost, `target` does not know about the group. Rule 4 covers that case.
 
-### 9.3 Unusable Manifest Retry
-
-- When `target` has received all data packets covering the 4-byte manifest length and manifest bytes, `target` parses and validates the manifest.
-- If the manifest is invalid, `target` discards the manifest bytes and sends REPAIR requests (one REPAIR at a time) for the data packets covering the manifest, once.
-- If the manifest is still invalid after that retry, `target` deletes its temporary files, prints `error: manifest is invalid` to stderr, and exits with code 1.
-
-### 9.4 Completion
+### 9.3 Completion
 
 1. When `target` has created all directories and verified and renamed all files, `target` sends Completion (type 8) carrying the 32-byte SHA-256 digest of the manifest bytes.
-2. `target` repeats Completion every 1 second (keeping the same control counter) until it receives Completion acknowledgement (type 9) or 30 seconds elapse.
+2. `target` repeats Completion every 1 second until it receives Completion acknowledgement (type 9) or 30 seconds elapse.
 3. When `source` receives an authenticated Completion (type 8), `source` checks that the 32-byte digest matches the SHA-256 of the manifest bytes it sent.
 4. If the digest does not match, `source` drops the Completion packet and does not send Completion acknowledgement.
-5. If the digest matches, `source` sends Completion acknowledgement (type 9) and exits with code 0.
+5. If the digest matches, `source` sends Completion acknowledgement (type 9) 10 times, 0.1 seconds apart, and exits with code 0. After it exits, nothing answers a repeated Completion, so one acknowledgement would often be lost.
 6. When `target` receives an authenticated Completion acknowledgement (type 9), `target` exits with code 0.
 7. If 30 seconds elapse without Completion acknowledgement, `target` prints `warning: completion acknowledgement not received` to stderr and exits with code 0.
 
@@ -312,6 +336,9 @@ Protocol version is `1`.
   - `docker/source/Dockerfile`: `python:3.12-slim`, locked dependencies installed with `uv`, runs `python -m source` as `HOST_UID:HOST_GID`.
   - `docker/target/Dockerfile`: `python:3.12-slim`, locked dependencies installed with `uv`, runs `python -m target` as `HOST_UID:HOST_GID`.
   - `docker-compose.yml`: defines `transporter` (`home-assignment/transporter:1.0`), `source`, and `target`, mounting `SOURCE_DIR` at `/source` and `OUTPUT_DIR` at `/output`.
+    - `transporter` uses `platform: linux/amd64`, because the image exists for that platform only.
+    - All three services get `TRANSPORTER_MAX_MESSAGE_SIZE` from the same variable, with the default 1200.
+    - `source` and `target` have no restart policy.
 - Tooling:
   - Python 3.12 or newer, strict `mypy`, `ruff`, `pytest` with coverage printed during test runs (no minimum threshold), `uv` with lockfile, and a `justfile` with recipes for install, lint, type-check, unit tests, and the real transfer test.
 - Exact error strings (all on stderr, exit code 1):
@@ -323,8 +350,9 @@ Protocol version is `1`.
   - `error: OUTPUT_DIR cannot be created`
   - `error: HOST_UID or HOST_GID is missing`
   - `error: HOST_UID or HOST_GID is invalid`
-  - `error: source path ends with .partial.partial: <path>`
-  - `error: temporary path collides with source path: <path>`
+  - `error: cannot read source: <path>`
+  - `error: source file changed: <path>`
+  - `error: cannot write output: <path>`
   - `error: unsafe path: <path>`
   - `error: manifest is invalid`
   - `error: file hash mismatch: <path>`
@@ -333,3 +361,18 @@ Protocol version is `1`.
 - Exact warning strings (all on stderr):
   - `warning: skipped <path>`
   - `warning: completion acknowledgement not received`
+
+## 11. Review Decisions of 2026-12-27
+
+The review measured the transporter as a black box: 9-11% of messages did not arrive intact, 42-49% of adjacent arrivals were out of order, the delay was up to 68 ms, and each run had one outage of 29 to 187 messages in a row. The owner accepted these decisions:
+
+| Decision | What it says | Replaces |
+|---|---|---|
+| R1 | Many groups are in flight, with 0.2 second group timers. | Q16 C, Q20 A, Q25 A, Q26 A for groups, Q82 A, Q90 A |
+| R2 | `source` releases a group after its ACK. A bad manifest or a bad file hash ends the run at once. | Q60 B, Q63 A, Q85 B, Q88 A, Q89 A, Q106 A for the retry |
+| R3 | One temporary file in the output root, with a name that is not in the manifest. | Q69 B, Q73 C, Q76 A, Q99 B, Q100 A for the name and the refusals |
+| R4 | The check packet is a raw XOR. The minimum message size is 74. The control counter is 4 bytes. Confirmations keep the session alive during the scan. The completion acknowledgement is sent 10 times. | Q30 A, Q74 A, Q91 A, Q104 A |
+
+Two details follow from these decisions. Every control datagram takes a new counter, because a repeated REPAIR can list different indexes and must not reuse a nonce. The window counts data packets, so a large `GROUP_DATA_PACKETS` does not make a larger burst.
+
+Known limitations are listed in `README.md`.
